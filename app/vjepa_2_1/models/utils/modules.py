@@ -136,6 +136,7 @@ class RoPEAttention(nn.Module):
         proj_drop=0.0,
         use_sdpa=True,
         grid_size=14,
+        grid_depth=8,
         is_causal=False,
         n_registers=0,
         has_cls_first=False,
@@ -165,6 +166,7 @@ class RoPEAttention(nn.Module):
             self.pretrained_grid_size = int(252 / patch_size)
         elif patch_size == 16:
             self.pretrained_grid_size = int(256 / patch_size)
+        self.pretrained_grid_depth = grid_depth  # for depth RoPE interpolation
 
     def _get_frame_pos(self, ids, H_patches=None, W_patches=None):
         if H_patches is None or W_patches is None:
@@ -207,7 +209,10 @@ class RoPEAttention(nn.Module):
     ):
         B, N, C = x.size()
         N_ctx = N - self.n_registers
-        grid_depth = int(N_ctx // (self.grid_size * self.grid_size))
+        # Use actual patch dims if provided, otherwise fall back to init grid_size
+        _h = H_patches if H_patches is not None else self.grid_size
+        _w = W_patches if W_patches is not None else self.grid_size
+        grid_depth = int(N_ctx // (_h * _w))
 
         qkv = self.qkv(x).unflatten(-1, (3, self.num_heads, -1)).permute(2, 0, 3, 1, 4)
         q, k, v = qkv[0], qkv[1], qkv[2]
@@ -231,6 +236,10 @@ class RoPEAttention(nn.Module):
                 W_patches = int(self.grid_size)
             h_mask = h_mask * (self.pretrained_grid_size - 1) / (H_patches - 1)
             w_mask = w_mask * (self.pretrained_grid_size - 1) / (W_patches - 1)
+            # Also interpolate depth RoPE to stay within pretrained range
+            actual_depth = int(d_mask.max().item()) + 1 if d_mask.numel() > 0 else 1
+            if actual_depth > 1 and self.pretrained_grid_depth > 1 and actual_depth != self.pretrained_grid_depth:
+                d_mask = d_mask * (self.pretrained_grid_depth - 1) / (actual_depth - 1)
 
         s = 0
         qd = rotate_queries_or_keys(
@@ -394,6 +403,7 @@ class Block(nn.Module):
                 has_cls_first=has_cls_first,
                 interpolate_rope=interpolate_rope,
                 patch_size=patch_size,
+                grid_depth=kwargs.get('grid_depth', grid_size),
             )
         else:
             self.attn = Attention(

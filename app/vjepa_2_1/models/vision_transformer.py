@@ -244,7 +244,8 @@ class VisionTransformer(nn.Module):
 
     def check_temporal_dim(self, shape) -> bool:
         if self.img_temporal_dim_size is not None:
-            if shape[2] == self.img_temporal_dim_size:
+            # 0 = always use image mode (tubelet=1) regardless of input depth
+            if self.img_temporal_dim_size == 0 or shape[2] == self.img_temporal_dim_size:
                 return True
 
         return False
